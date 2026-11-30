@@ -1,0 +1,22 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  # Prometheus "job" label takes the value of this Service label: "job-api".
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      {{- include "job-api.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}

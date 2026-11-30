@@ -1,0 +1,75 @@
+{{- if .Values.auth.enabled }}
+# Rights of the users of the platform (D23, D24). Groups come from the authenticator:
+# for ServiceAccounts system:serviceaccounts:<namespace>, for OIDC the groups claim.
+#
+# jobplatform-submitter: the virtual resource jobs.jobplatform.io. The API checks it with a
+# SubjectAccessReview. No Kubernetes API serves it, so it grants nothing in Kubernetes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jobplatform-submitter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["jobplatform.io"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list"]
+---
+# jobplatform-viewer: read-only access for the read commands of kjob (list, inspect, logs,
+# wait). No create, patch or delete on Jobs, so every write goes through the API.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jobplatform-viewer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+{{- with .Values.auth.submitterGroups }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jobplatform-submitter
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jobplatform-submitter
+subjects:
+  {{- range . }}
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- with .Values.auth.viewerGroups }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jobplatform-viewer
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jobplatform-viewer
+subjects:
+  {{- range . }}
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

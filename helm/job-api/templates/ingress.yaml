@@ -1,0 +1,42 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tls.secretName | quote }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        # Only the API routes. /metrics, /docs and /openapi.json stay inside the cluster.
+        paths:
+          - path: /jobs
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "job-api.fullname" . }}
+                port:
+                  number: 80
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "job-api.fullname" . }}
+                port:
+                  number: 80
+{{- end }}

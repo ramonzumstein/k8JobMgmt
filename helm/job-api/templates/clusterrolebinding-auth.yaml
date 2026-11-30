@@ -1,0 +1,19 @@
+{{- if .Values.auth.enabled }}
+# The only cluster-scoped object of the chart (D23). system:auth-delegator is a built-in
+# ClusterRole that allows creating TokenReviews and SubjectAccessReviews, nothing else.
+# The API needs it to check client tokens and RBAC.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-auth-delegator" .Release.Namespace (include "job-api.fullname" .) | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "job-api.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

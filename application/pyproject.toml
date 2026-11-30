@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jobplatform"
+version = "0.1.0"
+description = "Job management platform: shared library (jobcore) and REST API (jobapi)"
+requires-python = ">=3.12"
+# jobcore is the shared library for the API and the kjob CLI. The base install stays small.
+dependencies = ["kubernetes>=37,<38"]
+
+[project.optional-dependencies]
+api = [
+  "fastapi>=0.165,<1",
+  "uvicorn>=0.54,<1",
+  "boto3>=1.44,<2",
+  "prometheus-client>=0.26,<1",
+]
+dev = [
+  "pytest>=9,<10",
+  "httpx2>=2.16,<3",
+  "moto[s3]>=5.2,<6",
+  "ruff>=0.17,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

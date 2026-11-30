@@ -1,0 +1,19 @@
+{{- if .Values.resourceQuota.enabled }}
+{{- /*
+  Object counts only. No compute quotas (requests.cpu, limits.memory and so on).
+  A compute quota makes Kubernetes reject every pod without explicit requests and limits.
+  SeaweedFS and the bucket Job do not set them all. They fail to start.
+  Job pods get their limits from the Job spec.
+*/}}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ .Values.resourceQuota.pods | int64 | quote }}
+    count/jobs.batch: {{ .Values.resourceQuota.jobs | int64 | quote }}
+{{- end }}

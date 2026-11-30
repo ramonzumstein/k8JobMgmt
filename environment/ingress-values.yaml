@@ -1,0 +1,19 @@
+# Values for running the F5 NGINX Ingress Controller on Kind.
+# Host ports 80 and 443 are mapped to the labelled control-plane node (see kind-config).
+controller:
+  ingressClass:
+    name: nginx
+    create: true
+    setAsDefaultIngress: true
+  hostPort:
+    enable: true
+    http: 80
+    https: 443
+  service:
+    type: NodePort
+  nodeSelector:
+    ingress-ready: "true"
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Equal
+      effect: NoSchedule

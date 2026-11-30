@@ -1,0 +1,29 @@
+# No secrets here. Values are strings, because environment variables are strings.
+# int64 blocks exponent form. Without it, 1000000 renders as 1e+06.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+data:
+  S3_ENDPOINT: {{ .Values.s3.endpoint | quote }}
+  S3_BUCKET: {{ .Values.s3.bucket | quote }}
+  S3_REGION: {{ .Values.s3.region | quote }}
+  JOB_IMAGE: {{ .Values.job.image | quote }}
+  JOB_TTL_SECONDS: {{ .Values.job.ttlSecondsAfterFinished | int64 | quote }}
+  JOB_BACKOFF_LIMIT: {{ .Values.job.backoffLimit | int64 | quote }}
+  JOB_ACTIVE_DEADLINE_SECONDS: {{ .Values.job.activeDeadlineSeconds | int64 | quote }}
+  JOB_SERVICE_ACCOUNT: {{ .Values.job.serviceAccountName | quote }}
+  JOB_CPU_REQUEST: {{ .Values.job.resources.requests.cpu | quote }}
+  JOB_MEMORY_REQUEST: {{ .Values.job.resources.requests.memory | quote }}
+  JOB_CPU_LIMIT: {{ .Values.job.resources.limits.cpu | quote }}
+  JOB_MEMORY_LIMIT: {{ .Values.job.resources.limits.memory | quote }}
+  JOB_TMP_SIZE_LIMIT: {{ .Values.job.tmpSizeLimit | quote }}
+  CLAIM_TIMEOUT_SECONDS: {{ .Values.claimTimeoutSeconds | int64 | quote }}
+  RESYNC_SECONDS: {{ .Values.resyncSeconds | int64 | quote }}
+  LOG_LEVEL: {{ .Values.logLevel | quote }}
+  AUTH_ENABLED: {{ .Values.auth.enabled | quote }}
+  AUTH_AUDIENCE: {{ .Values.auth.audience | quote }}
+  AUTH_CACHE_SECONDS: {{ .Values.auth.cacheSeconds | int64 | quote }}

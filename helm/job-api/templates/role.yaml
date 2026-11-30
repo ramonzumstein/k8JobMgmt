@@ -1,0 +1,14 @@
+# Jobs in one namespace only. No pods, Secrets, logs or events: the API reads Jobs only.
+# The only cluster-wide grant is clusterrolebinding-auth.yaml (TokenReview, SubjectAccessReview).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+rules:
+  # patch: claim and finalize annotations.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]

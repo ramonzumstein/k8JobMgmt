@@ -1,0 +1,57 @@
+# Unit tests for JobApiLatencyHigh. Ratio threshold 0.95, minimum 0.05 requests per second, for 10m.
+rule_files:
+  - ../../../build/observability/rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: slow requests under steady traffic fire after the wait
+    interval: 1m
+    input_series:
+      # 10 requests per minute on /jobs, 8 within 0.5 s. Ratio 0.8.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201", le="0.5"}'
+        values: '0+8x40'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 8m # ratio is low, wait of 10m not over
+        alertname: JobApiLatencyHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: JobApiLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: jobs
+            exp_annotations:
+              summary: Fewer than 95% of API requests finish within 0.5 s
+              description: >-
+                Over the last 5 minutes less than 95% of requests (not counting /health and
+                /metrics) were answered within 0.5 s, for more than 10m. Likely cause: a slow or
+                overloaded Kubernetes API, CPU starvation of the pods, or a burst of traffic. First
+                check: the latency panels on the Job API dashboard, then kubectl -n jobs top pods
+                and kubectl -n jobs logs deploy/job-api --tail=50.
+
+  - name: fast requests do not fire
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201", le="0.5"}'
+        values: '0+10x40'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: JobApiLatencyHigh
+        exp_alerts: []
+
+  - name: slow requests on an almost idle API do not fire
+    interval: 1m
+    input_series:
+      # 1 request per 10 minutes, always slow. Rate far under 0.05 per second.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201", le="0.5"}'
+        values: '0x40'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201"}'
+        values: '0x9 1x10 2x10 3x10'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: JobApiLatencyHigh
+        exp_alerts: []

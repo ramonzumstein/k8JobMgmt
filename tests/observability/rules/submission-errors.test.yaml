@@ -1,0 +1,112 @@
+# Unit tests for JobSubmissionErrorsHigh. Platform errors only. Rejections must not count.
+rule_files:
+  - ../../../build/observability/rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: errors on every minute fire after the wait, one alert per reason
+    interval: 1m
+    input_series:
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="k8s_unavailable"}'
+        values: '0+3x24'
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.2:8080", reason="k8s_unavailable"}'
+        values: '0+2x24'
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="internal"}'
+        values: '0+1x24'
+    alert_rule_test:
+      - eval_time: 4m # pending. 5m wait not over.
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts:
+          - exp_labels: &errors_k8s
+              severity: critical
+              reason: k8s_unavailable
+            exp_annotations: &errors_k8s_annotations
+              summary: POST /jobs is failing on the platform side (k8s_unavailable)
+              description: >-
+                Job submissions failed with reason k8s_unavailable for more than 5m. Likely cause:
+                the Kubernetes API is unreachable (k8s_unavailable) or it rejected the call, for
+                example 403 because the Role is broken (internal). First check: kubectl -n jobs
+                logs deploy/job-api --tail=50, and the k8s_api_reachable panel on the dashboard.
+          - exp_labels:
+              severity: critical
+              reason: internal
+            exp_annotations:
+              summary: POST /jobs is failing on the platform side (internal)
+              description: >-
+                Job submissions failed with reason internal for more than 5m. Likely cause: the
+                Kubernetes API is unreachable (k8s_unavailable) or it rejected the call, for
+                example 403 because the Role is broken (internal). First check: kubectl -n jobs
+                logs deploy/job-api --tail=50, and the k8s_api_reachable panel on the dashboard.
+
+  - name: client rejections never fire this alert
+    interval: 1m
+    input_series:
+      - series: 'job_submission_rejected_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="conflict"}'
+        values: '0+5x24'
+      - series: 'job_submission_rejected_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="invalid"}'
+        values: '0+5x24'
+      - series: 'jobs_submitted_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+1x24'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+
+  - name: a counter that stays flat (old errors, none now) does not fire
+    interval: 1m
+    input_series:
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="k8s_unavailable"}'
+        values: '7x24'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+
+  - name: one isolated error is not enough
+    interval: 1m
+    input_series:
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="k8s_unavailable"}'
+        values: '1x4 2x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+
+  - name: errors from another namespace or job are ignored
+    interval: 1m
+    input_series:
+      - series: 'job_submission_errors_total{job="job-api", namespace="staging", instance="10.0.1.1:8080", reason="internal"}'
+        values: '0+3x24'
+      - series: 'job_submission_errors_total{job="other", namespace="jobs", instance="10.0.2.1:8080", reason="internal"}'
+        values: '0+3x24'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []
+
+  - name: the alert resolves some minutes after the errors stop
+    interval: 1m
+    input_series:
+      - series: 'job_submission_errors_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080", reason="k8s_unavailable"}'
+        values: '0+3x11 33x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts:
+          - exp_labels: *errors_k8s
+            exp_annotations: *errors_k8s_annotations
+      - eval_time: 20m
+        alertname: JobSubmissionErrorsHigh
+        exp_alerts: []

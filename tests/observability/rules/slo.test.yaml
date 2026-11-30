@@ -1,0 +1,103 @@
+# Unit tests for the recording rules job_api:latency_sli:ratio_rate5m and
+# job_api:latency_slo_target:ratio.
+rule_files:
+  - ../../../build/observability/rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: share of requests under 500 ms, health and metrics routes excluded
+    interval: 1m
+    input_series:
+      # /jobs: 10 requests per minute, 9 within 0.5 s. Ratio 0.9.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201", le="0.5"}'
+        values: '0+9x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="POST", route="/jobs", status="201"}'
+        values: '0+10x20'
+      # Probe and scrape traffic is fast and heavy. It must not move the ratio.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="GET", route="/health", status="200", le="0.5"}'
+        values: '0+100x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="GET", route="/health", status="200"}'
+        values: '0+100x20'
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="GET", route="/metrics", status="200", le="0.5"}'
+        values: '0x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="10.0.0.1:8080", method="GET", route="/metrics", status="200"}'
+        values: '0+50x20'
+      # Other namespace, other deployment.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="staging", instance="10.0.1.1:8080", method="GET", route="/jobs", status="200", le="0.5"}'
+        values: '0x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="staging", instance="10.0.1.1:8080", method="GET", route="/jobs", status="200"}'
+        values: '0+10x20'
+    promql_expr_test:
+      - expr: job_api:latency_sli:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_api:latency_sli:ratio_rate5m{namespace="jobs"}'
+            value: 0.9
+      - expr: job_api:latency_sli:ratio_rate5m
+        eval_time: 18m
+        exp_samples:
+          - labels: 'job_api:latency_sli:ratio_rate5m{namespace="jobs"}'
+            value: 0.9
+
+  - name: replicas and routes are added up before the division
+    interval: 1m
+    input_series:
+      # Replica a: /jobs 10 per minute, all fast. /jobs/{name} 10 per minute, all fast.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs", status="200", le="0.5"}'
+        values: '0+10x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs", status="200"}'
+        values: '0+10x20'
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs/{name}", status="200", le="0.5"}'
+        values: '0+10x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs/{name}", status="200"}'
+        values: '0+10x20'
+      # Replica b: unmatched routes (404) count too. 20 per minute, 10 fast.
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="b", method="GET", route="unmatched", status="404", le="0.5"}'
+        values: '0+10x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="b", method="GET", route="unmatched", status="404"}'
+        values: '0+20x20'
+    promql_expr_test:
+      # 30 fast of 40 per minute.
+      - expr: job_api:latency_sli:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_api:latency_sli:ratio_rate5m{namespace="jobs"}'
+            value: 0.75
+
+  - name: all requests fast gives 1
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs", status="200", le="0.5"}'
+        values: '0+4x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="a", method="GET", route="/jobs", status="200"}'
+        values: '0+4x20'
+    promql_expr_test:
+      - expr: job_api:latency_sli:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_api:latency_sli:ratio_rate5m{namespace="jobs"}'
+            value: 1
+
+  - name: no traffic outside health and metrics gives no value instead of NaN
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="job-api", namespace="jobs", instance="a", method="GET", route="/health", status="200", le="0.5"}'
+        values: '0+10x20'
+      - series: 'http_request_duration_seconds_count{job="job-api", namespace="jobs", instance="a", method="GET", route="/health", status="200"}'
+        values: '0+10x20'
+    promql_expr_test:
+      - expr: job_api:latency_sli:ratio_rate5m
+        eval_time: 10m
+        exp_samples: []
+
+  - name: the SLO target is recorded as a constant series
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="a"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: job_api:latency_slo_target:ratio
+        eval_time: 5m
+        exp_samples:
+          - labels: 'job_api:latency_slo_target:ratio'
+            value: 0.99

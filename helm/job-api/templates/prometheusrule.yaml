@@ -1,0 +1,109 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $v := .Values.prometheusRule }}
+{{- $ns := .Release.Namespace }}
+{{- $app := printf "job=%q, namespace=%q" (include "job-api.name" .) $ns }}
+{{- $deploy := printf "deployment=%q, namespace=%q" (include "job-api.fullname" .) $ns }}
+{{- $window := $v.failureRate.window }}
+{{- $failed := printf "sum(increase(jobs_failed_total{%s}[%s]))" $app $window }}
+{{- $finished := printf "(%s + sum(increase(jobs_completed_total{%s}[%s])))" $failed $app $window }}
+{{- $routes := `route!~"/health|/metrics"` }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+    {{- with $v.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: job-api.alerts
+      rules:
+        - alert: JobApiDown
+          # Fires on any of three cases:
+          #  1. Scrape target down (one series per replica).
+          #  2. Fewer than the minimum Deployment replicas available.
+          #  3. No up series. Target or ServiceMonitor is gone. "up == 0" cannot see this.
+          expr: |-
+            up{ {{- $app }}} == 0
+            or
+            sum(kube_deployment_status_replicas_available{ {{- $deploy }}}) < {{ $v.apiDown.minAvailableReplicas }}
+            or
+            absent(up{ {{- $app }}})
+          for: {{ $v.apiDown.for }}
+          labels:
+            severity: critical
+          annotations:
+            summary: job-api in namespace {{ $ns }} is down or has lost redundancy
+            description: >-
+              A job-api scrape target is down, fewer than {{ $v.apiDown.minAvailableReplicas }} replicas are
+              available, or no target exists. Likely cause: pods crashing, not ready or evicted, or a
+              network policy blocking Prometheus. First check:
+              kubectl -n {{ $ns }} get pods -l app.kubernetes.io/name=job-api, then
+              kubectl -n {{ $ns }} describe deployment {{ include "job-api.fullname" . }}.
+        - alert: JobSubmissionErrorsHigh
+          # job_submission_errors_total counts platform failures only.
+          # Client errors go to job_submission_rejected_total. This alert ignores them.
+          expr: sum by (reason) (rate(job_submission_errors_total{ {{- $app }}}[{{ $v.submissionErrors.window }}])) > 0
+          for: {{ $v.submissionErrors.for }}
+          labels:
+            severity: critical
+          annotations:
+            summary: POST /jobs is failing on the platform side ({{ `{{ $labels.reason }}` }})
+            description: >-
+              Job submissions failed with reason {{ `{{ $labels.reason }}` }} for more than {{ $v.submissionErrors.for }}.
+              Likely cause: the Kubernetes API is unreachable (k8s_unavailable) or it rejected the
+              call, for example 403 because the Role is broken (internal). First check:
+              kubectl -n {{ $ns }} logs deploy/{{ include "job-api.fullname" . }} --tail=50, and the
+              k8s_api_reachable panel on the dashboard.
+        - alert: JobFailureRateHigh
+          # Divide-free form: failed > ratio * finished. No NaN when nothing finished.
+          # Second condition skips windows with too few finished jobs.
+          expr: |-
+            {{ $failed }} > {{ $v.failureRate.ratio }} * {{ $finished }}
+            and
+            {{ $finished }} >= {{ $v.failureRate.minJobs }}
+          for: {{ $v.failureRate.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: More than {{ printf "%.0f" (mulf $v.failureRate.ratio 100) }}% of finished jobs failed in the last {{ $window }}
+            description: >-
+              At least {{ $v.failureRate.minJobs }} jobs finished in {{ $window }} and more than
+              {{ printf "%.0f" (mulf $v.failureRate.ratio 100) }}% of them failed. Likely cause: a bad command in the
+              submitted jobs, or pods that cannot start or are killed (out of memory, image pull).
+              Failures of a user's own command are not a platform fault. First check:
+              kjob -n {{ $ns }} list --status Failed, then kjob -n {{ $ns }} inspect on one of them.
+        - alert: JobApiLatencyHigh
+          # Uses the recording rule below. Needs a minimum request rate. Without it one slow
+          # request on an idle API would give a ratio far under the threshold.
+          expr: |-
+            job_api:latency_sli:ratio_rate5m{namespace={{ $ns | quote }}} < {{ $v.latency.ratio }}
+            and
+            sum by (namespace) (rate(http_request_duration_seconds_count{ {{- $app }}, {{ $routes }}}[5m])) >= {{ $v.latency.minRequestRate }}
+          for: {{ $v.latency.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Fewer than {{ printf "%.0f" (mulf $v.latency.ratio 100) }}% of API requests finish within {{ $v.slo.threshold }} s
+            description: >-
+              Over the last 5 minutes less than {{ printf "%.0f" (mulf $v.latency.ratio 100) }}% of requests
+              (not counting /health and /metrics) were answered within {{ $v.slo.threshold }} s, for more
+              than {{ $v.latency.for }}. Likely cause: a slow or overloaded Kubernetes API, CPU
+              starvation of the pods, or a burst of traffic. First check: the latency panels on the
+              Job API dashboard, then kubectl -n {{ $ns }} top pods and
+              kubectl -n {{ $ns }} logs deploy/{{ include "job-api.fullname" . }} --tail=50.
+    - name: job-api.slo
+      rules:
+        # Share of requests faster than threshold. Health and metrics routes excluded.
+        - record: job_api:latency_sli:ratio_rate5m
+          expr: |-
+            sum by (namespace) (rate(http_request_duration_seconds_bucket{ {{- $app }}, le={{ $v.slo.threshold | quote }}, {{ $routes }}}[5m]))
+            /
+            sum by (namespace) (rate(http_request_duration_seconds_count{ {{- $app }}, {{ $routes }}}[5m]))
+        # SLO target as a series. Dashboard draws it next to the ratio.
+        - record: job_api:latency_slo_target:ratio
+          expr: vector({{ $v.slo.target }})
+{{- end }}

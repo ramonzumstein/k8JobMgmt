@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+cli/man/
+.env
+environment/local.env
+*.secret
+.tools/
+# Internal working notes. Not part of the deliverable.
+docs/plans/
+# One-off SeaweedFS check, superseded by environment/verify.sh.
+environment/spike/

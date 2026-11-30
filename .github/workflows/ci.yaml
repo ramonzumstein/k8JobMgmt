@@ -1,0 +1,125 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push cancels the older run of the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            application/pyproject.toml
+            cli/pyproject.toml
+      - name: Install
+        run: make app-install cli-install
+      - name: Application
+        run: make app-lint app-test
+      - name: CLI
+        run: make cli-lint cli-test
+      - name: Scripts and README
+        run: make scripts-lint scripts-test readme-check
+
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            application/pyproject.toml
+            cli/pyproject.toml
+      - name: Install Helm at the pinned version
+        run: |
+          # shellcheck source=/dev/null
+          source environment/versions.env
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+          mv /tmp/linux-amd64/helm "$HOME/.local/bin/helm"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install Python packages
+        run: make app-install
+      - name: Install promtool and kubeconform at the pinned versions
+        run: make obs-tools
+      - name: Chart tests, lint and schema check
+        run: make chart-test chart-lint chart-schema-check
+      - name: Alert rule tests
+        run: make chart-rules-test
+      - name: Script self-tests
+        run: make e2e-selftest
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: make app-build IMAGE=job-api:ci
+      - name: Check the user and the entry point
+        run: |
+          docker run --rm --entrypoint id job-api:ci | grep -q 'uid=10001'
+          out="$(docker run --rm job-api:ci 2>&1 || true)"
+          echo "$out" | tail -1 | grep -q 'missing required environment variable JOB_NAMESPACE'
+
+  # Needs Docker and memory for a three-node Kind cluster. Runs on main and by hand only.
+  e2e:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: [python, chart, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Grafana is left out to save memory on the runner.
+      GRAFANA: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Raise the inotify limits
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
+      - name: Install kind and Helm at the pinned versions
+        run: |
+          # shellcheck source=/dev/null
+          source environment/versions.env
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x "$HOME/.local/bin/kind"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+          mv /tmp/linux-amd64/helm "$HOME/.local/bin/helm"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Create the environment
+        run: make cluster-up
+      - name: Verify the environment
+        run: make verify-env
+      - name: Build and deploy
+        run: make build-deploy
+      - name: End-to-end check
+        run: make e2e
+      - name: Observability check
+        run: make e2e-observability
+      - name: Cluster state after a failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60 || true
+          kubectl -n jobs logs -l app.kubernetes.io/name=job-api --tail=80 --prefix || true

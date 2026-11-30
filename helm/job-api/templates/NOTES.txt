@@ -1,0 +1,17 @@
+{{ include "job-api.fullname" . }} is installed in the namespace {{ .Release.Namespace }}.
+
+Check the pods:
+  kubectl --namespace {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+The pods need the Secret "{{ .Values.s3.existingSecret }}" (keys accessKey and secretKey) in this
+namespace. The chart does not create it. Without it the pods stay in CreateContainerConfigError.
+{{ if .Values.ingress.enabled }}
+Check the API through the Ingress:
+  curl http://{{ .Values.ingress.host }}/health
+Without DNS for that host name:
+  curl --resolve {{ .Values.ingress.host }}:80:127.0.0.1 http://{{ .Values.ingress.host }}/health
+{{- else }}
+The Ingress is disabled. Check the API through a port-forward:
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "job-api.fullname" . }} 8080:80
+  curl http://localhost:8080/health
+{{- end }}
