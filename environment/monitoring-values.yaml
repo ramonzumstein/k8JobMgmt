@@ -1,0 +1,55 @@
+# Small footprint for a laptop. Alertmanager is off, so alerts are visible in the Prometheus UI only.
+alertmanager:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    # Select monitors and rules from every namespace, not only those labelled with the Helm release.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    retention: 2d
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+      limits:
+        memory: 1Gi
+
+grafana:
+  # Overridden by setup with --set grafana.enabled=$GRAFANA
+  enabled: true
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+
+# Kind exposes these control-plane components only on localhost, so their targets would always be down.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+defaultRules:
+  rules:
+    kubeControllerManager: false
+    kubeSchedulerAlerting: false
+    kubeProxy: false
+    etcd: false
+
+kube-state-metrics:
+  # Export the managed-by label of Jobs and pods. Without it, Job metrics carry no Job labels.
+  # The dashboard uses it to show platform Jobs only.
+  metricLabelsAllowlist:
+    - jobs=[app.kubernetes.io/managed-by]
+    - pods=[app.kubernetes.io/managed-by]

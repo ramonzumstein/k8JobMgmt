@@ -1,0 +1,161 @@
+# Values for the job-api chart.
+#
+# Namespace: no namespace value. Every object uses the Helm release namespace
+# (`helm upgrade --install job-api helm/job-api --namespace <ns>`).
+# The API reads it as JOB_NAMESPACE (downward API) and creates Jobs there.
+# The Role covers that namespace.
+# The Makefile sets it from one variable: `make deploy NAMESPACE=<ns>`.
+#
+# Credentials: S3 credentials are not values.
+# s3.existingSecret names a Secret in the release namespace.
+# The Secret has keys accessKey and secretKey. The chart never creates it.
+
+image:
+  repository: job-api
+  tag: dev
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: jobs.localtest.me
+  annotations:
+    # F5 NGINX Ingress Controller. Body limit 16 KiB, same as the API limit.
+    nginx.org/client-max-body-size: "16k"
+  # TLS at the Ingress (D22). Off locally: the Ingress ports are bound to 127.0.0.1 only.
+  # Production: set enabled=true and provide a kubernetes.io/tls Secret, for example a
+  # cert-manager Certificate. The F5 controller then redirects HTTP to HTTPS.
+  tls:
+    enabled: false
+    secretName: job-api-tls
+
+s3:
+  # SeaweedFS runs in its own namespace "storage" (D6). Job pods cannot reach it.
+  endpoint: "http://seaweedfs.storage.svc.cluster.local:8333"
+  bucket: job-artifacts
+  region: us-east-1
+  existingSecret: s3-credentials
+
+# Defaults for Jobs the API creates.
+job:
+  # Pinned by digest: a moved tag cannot change what every Job runs.
+  image: "busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  # Job pods: no RBAC, no mounted token.
+  serviceAccountName: job-runner
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # Size limit of the /tmp emptyDir of a Job pod. Kubernetes evicts the pod above it.
+  tmpSizeLimit: 64Mi
+
+# Authentication and authorization through the Kubernetes API (D23).
+# Clients send a Kubernetes token for the audience below, for example
+#   kubectl -n jobplatform-users create token alice --audience=job-api
+# TokenReview identifies the caller. SubjectAccessReview checks RBAC on the virtual
+# resource jobs.jobplatform.io in the release namespace.
+auth:
+  enabled: true
+  audience: job-api
+  # Seconds a review result is reused. A revoked grant takes effect after this time.
+  cacheSeconds: 30
+  # Groups that may submit, read and delete jobs through the API (Role jobplatform-submitter).
+  # Every ServiceAccount in jobplatform-users is in the first group automatically.
+  submitterGroups:
+    - system:serviceaccounts:jobplatform-users
+  # Groups that may read jobs, pods, logs and events directly, for the read commands of
+  # kjob (Role jobplatform-viewer). They never get write access to Jobs.
+  viewerGroups:
+    - system:serviceaccounts:jobplatform-users
+
+claimTimeoutSeconds: 120
+resyncSeconds: 30
+logLevel: INFO
+
+# replicaCount 1 with minAvailable 1 blocks node drain. Use 2 or more replicas.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Job pods only. Kind's default network plugin does not enforce it.
+networkPolicy:
+  enabled: true
+  # Namespaces Job pods may not reach, besides the release namespace.
+  # Everything with services a job has no business calling. DNS in kube-system stays allowed.
+  blockedNamespaces:
+    - storage
+    - monitoring
+    - nginx-ingress
+    - jobplatform-users
+    - kube-system
+
+# Counts only. Reason: see templates/resourcequota.yaml.
+resourceQuota:
+  enabled: true
+  # Pods in Pending or Running. Finished pods do not count. Caps concurrent Jobs.
+  pods: 30
+  # Job objects, finished ones too, until the TTL removes them.
+  # With ttlSecondsAfterFinished 3600 this caps Jobs per hour.
+  jobs: 500
+
+# Observability.
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  # Extra labels. Needed when Prometheus selects monitors by label,
+  # for example release: kube-prometheus-stack.
+  labels: {}
+
+# Alert and SLO settings. Rules cover the release namespace only.
+prometheusRule:
+  enabled: true
+  # Extra labels. Needed when Prometheus selects rules by label,
+  # for example release: kube-prometheus-stack.
+  labels: {}
+  apiDown:
+    for: 2m
+    # Alert fires when fewer replicas than this are available.
+    minAvailableReplicas: 2
+  submissionErrors:
+    # Rate window for job_submission_errors_total.
+    window: 5m
+    for: 5m
+  failureRate:
+    # Window for the failed share of finished jobs.
+    window: 15m
+    ratio: 0.2
+    # No alert if fewer jobs than this finish in the window.
+    minJobs: 5
+    for: 5m
+  latency:
+    # Alert when the share of requests under slo.threshold falls below this ratio.
+    # It is looser than slo.target on purpose, so a short blip does not page.
+    ratio: 0.95
+    # No alert on an idle API. Requests per second, without /health and /metrics.
+    minRequestRate: 0.05
+    for: 10m
+  slo:
+    # Target: 99% of requests faster than threshold. Recorded as a series for the dashboard.
+    # No alert uses it.
+    target: 0.99
+    # Must be a histogram bucket boundary (le label). Here 500 ms.
+    threshold: "0.5"
+
+# Grafana dashboard ConfigMap. Set enabled=false without Grafana.
+dashboard:
+  enabled: true

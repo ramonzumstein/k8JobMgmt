@@ -1,0 +1,8 @@
+apiVersion: v2
+name: job-api
+description: REST API that creates and manages Kubernetes Jobs and stores their results in S3
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+# preStop sleep action: on by default from Kubernetes 1.30, stable in 1.34.
+kubeVersion: ">=1.30.0-0"

@@ -1,0 +1,161 @@
+# Unit tests for JobApiDown. Run: promtool test rules tests/observability/rules/*.test.yaml
+# `make chart-rules-test` generates the rule file from the chart.
+rule_files:
+  - ../../../build/observability/rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: all scrape targets go down
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x4 0x15'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x4 0x15'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 6m # pending. 2m wait not over.
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: JobApiDown
+        exp_alerts:
+          - exp_labels: &down_a
+              severity: critical
+              job: job-api
+              namespace: jobs
+              instance: 10.0.0.1:8080
+              pod: job-api-a
+            exp_annotations: &down_annotations
+              summary: job-api in namespace jobs is down or has lost redundancy
+              description: >-
+                A job-api scrape target is down, fewer than 2 replicas are available, or no target
+                exists. Likely cause: pods crashing, not ready or evicted, or a network policy
+                blocking Prometheus. First check: kubectl -n jobs get pods -l
+                app.kubernetes.io/name=job-api, then kubectl -n jobs describe deployment job-api.
+          - exp_labels:
+              severity: critical
+              job: job-api
+              namespace: jobs
+              instance: 10.0.0.2:8080
+              pod: job-api-b
+            exp_annotations: *down_annotations
+
+  - name: one replica stops answering scrapes, the other stays up
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x4 0x15'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: JobApiDown
+        exp_alerts:
+          - exp_labels: *down_a
+            exp_annotations: *down_annotations
+
+  - name: one replica is not available but still answers scrapes
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x19'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x4 1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: JobApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations: *down_annotations
+
+  - name: the up series is missing (target or ServiceMonitor removed)
+    interval: 1m
+    input_series:
+      - series: 'up{job="prometheus", namespace="monitoring", instance="localhost:9090"}'
+        values: '1x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JobApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: job-api
+              namespace: jobs
+            exp_annotations: *down_annotations
+
+  - name: a healthy deployment, with noise from other jobs and namespaces, does not fire
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x19'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x19'
+      - series: 'up{job="other", namespace="jobs", instance="10.0.0.9:8080"}'
+        values: '0x19'
+      - series: 'up{job="job-api", namespace="staging", instance="10.0.1.1:8080"}'
+        values: '0x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="staging"}'
+        values: '0x19'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: JobApiDown
+        exp_alerts: []
+
+  - name: a one minute scrape failure is shorter than the wait and does not fire
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x4 0 1x14'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: JobApiDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: JobApiDown
+        exp_alerts: []
+
+  - name: the alert resolves when the target comes back
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080", pod="job-api-a"}'
+        values: '1x4 0x5 1x10'
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.2:8080", pod="job-api-b"}'
+        values: '1x19'
+      - series: 'kube_deployment_status_replicas_available{deployment="job-api", namespace="jobs"}'
+        values: '2x19'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: JobApiDown
+        exp_alerts:
+          - exp_labels: *down_a
+            exp_annotations: *down_annotations
+      - eval_time: 12m
+        alertname: JobApiDown
+        exp_alerts: []

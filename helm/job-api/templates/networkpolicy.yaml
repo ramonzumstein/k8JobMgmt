@@ -1,0 +1,51 @@
+{{- if .Values.networkPolicy.enabled }}
+# Selects Job pods only (managed-by=jobplatform). API pods carry managed-by=Helm.
+# Job pods accept no ingress.
+# Egress goes to DNS, other namespaces and public addresses.
+# Job pods cannot reach SeaweedFS or API pods in this namespace.
+# Kind's default network plugin does not enforce NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "job-api.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "job-api.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: jobplatform
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: NotIn
+                values:
+                  - {{ .Release.Namespace | quote }}
+                  {{- range .Values.networkPolicy.blockedNamespaces }}
+                  - {{ . | quote }}
+                  {{- end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+{{- end }}

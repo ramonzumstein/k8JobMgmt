@@ -1,0 +1,162 @@
+# Unit tests for JobFailureRateHigh. Two replicas share the work. Counters are summed.
+# increase() extrapolates. Counts near the minimum are inexact. Cases keep a margin.
+rule_files:
+  - ../../../build/observability/rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: half of a busy stream of jobs fails
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+1x30'
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.2:8080"}'
+        values: '0+1x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+1x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.2:8080"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 3m # pending. 5m wait not over.
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: More than 20% of finished jobs failed in the last 15m
+              description: >-
+                At least 5 jobs finished in 15m and more than 20% of them failed. Likely cause: a
+                bad command in the submitted jobs, or pods that cannot start or are killed (out of
+                memory, image pull). Failures of a user's own command are not a platform fault.
+                First check: kjob -n jobs list --status Failed, then kjob -n jobs inspect on one of
+                them.
+
+  - name: a few jobs, all failing, stay below the minimum job count
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x5 1 1 2 2 3 3x23'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+
+  - name: four failures and no success is just below the minimum
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x5 1 2 3 4 4x23'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+
+  - name: seven failures and no success is enough
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x5 1 2 3 4 5 6 7 7x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: JobFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations: &failure_annotations
+              summary: More than 20% of finished jobs failed in the last 15m
+              description: >-
+                At least 5 jobs finished in 15m and more than 20% of them failed. Likely cause: a
+                bad command in the submitted jobs, or pods that cannot start or are killed (out of
+                memory, image pull). Failures of a user's own command are not a platform fault.
+                First check: kjob -n jobs list --status Failed, then kjob -n jobs inspect on one of
+                them.
+
+  - name: many jobs with a low failure share do not fire
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+10x30'
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.2:8080"}'
+        values: '0+10x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+1x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.2:8080"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+
+  - name: no jobs at all, with zero counters, does not fire and does not divide by zero
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+    promql_expr_test:
+      - expr: ALERTS{alertname="JobFailureRateHigh"}
+        eval_time: 20m
+        exp_samples: []
+
+  - name: missing counters do not fire
+    interval: 1m
+    input_series:
+      - series: 'up{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+
+  - name: failures in another namespace are ignored
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="staging", instance="10.0.1.1:8080"}'
+        values: '0x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="staging", instance="10.0.1.1:8080"}'
+        values: '0+3x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JobFailureRateHigh
+        exp_alerts: []
+
+  - name: the alert resolves when failures stop and the window moves on
+    interval: 1m
+    input_series:
+      - series: 'jobs_completed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+1x10 10+4x30'
+      - series: 'jobs_failed_total{job="job-api", namespace="jobs", instance="10.0.0.1:8080"}'
+        values: '0+2x10 20x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JobFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations: *failure_annotations
+      - eval_time: 35m
+        alertname: JobFailureRateHigh
+        exp_alerts: []

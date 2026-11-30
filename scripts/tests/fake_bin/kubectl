@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Stand-in for kubectl in scripts/tests/e2e_dry_run.sh. Answers the calls e2e.sh makes.
+
+`kubectl run ... --overrides=JSON` is how e2e.sh runs the AWS CLI.
+The stand-in reads the AWS command from the JSON.
+It serves `s3 cp` and `s3 rm` from the directory FAKE_S3_DIR.
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["config", "current-context"]:
+    print("kind-" + os.environ.get("CLUSTER_NAME", "jobplatform"))
+    sys.exit(0)
+if "rollout" in args:
+    sys.exit(0)
+if "create" in args and "token" in args:
+    print("test-token")  # the token the in-memory auth fake accepts
+    sys.exit(0)
+if args[:2] == ["get", "--raw"] and args[2].endswith("/proxy/metrics"):
+    import urllib.request
+
+    port = os.environ["E2E_PORT"]
+    sys.stdout.write(urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics").read().decode())
+    sys.exit(0)
+if args[:1] == ["-n"] and "get" in args and "pods" in args:
+    # The pod of the memory-hungry job. Only the jsonpath of e2e.sh is answered.
+    path = next((a for a in args if a.startswith("jsonpath=")), "")
+    print("OOMKilled" if path.endswith(".reason}") else "137", end="")
+    sys.exit(0)
+
+overrides = next((a.split("=", 1)[1] for a in args if a.startswith("--overrides=")), None)
+if overrides is None:
+    sys.exit(f"fake kubectl: unsupported call: {' '.join(args)}")
+
+container = json.loads(overrides)["spec"]["containers"][0]
+words = container["command"][3:]  # drop: aws --endpoint-url URL
+root = pathlib.Path(os.environ["FAKE_S3_DIR"])
+
+
+def local_path(uri: str) -> pathlib.Path:
+    bucket_and_key = uri.removeprefix("s3://")
+    return root / bucket_and_key.split("/", 1)[1]
+
+
+if words[:2] == ["s3", "cp"] and words[3] == "-":
+    path = local_path(words[2])
+    if not path.is_file():
+        sys.exit("fatal error: An error occurred (404) when calling the HeadObject operation")
+    sys.stdout.write(path.read_text())
+elif words[:2] == ["s3", "rm"]:
+    shutil.rmtree(local_path(words[2]), ignore_errors=True)
+else:
+    sys.exit(f"fake kubectl: unsupported aws command: {words}")
