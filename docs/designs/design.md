@@ -1,7 +1,7 @@
 # Design: Kubernetes Job Management Platform
 
 Status: Implemented (version 0.1.0). The decisions are in `architecture-decisions.md`.
-Companion document: `architecture-decisions.md` (issue, decision, rationale and alternatives, D1 to D22)
+Companion document: `architecture-decisions.md` (issue, decision, rationale and alternatives, D1 to D24)
 
 ## 1. Goal
 
